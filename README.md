@@ -1,0 +1,153 @@
+# ROB535 4D-Robust Testing
+
+How robust are feed-forward 4D reconstruction models (VGGT4D, Easi3R, TTT3R) to bad weather and corrupted
+input? We augment Sintel, Bonn and TUM so the **ground truth stays exact**, then score video depth and
+camera pose with the team's eval scripts.
+
+- **Physics weather:** fog, snow and rain rendered with the GT depth and GT camera. Pixels never move.
+- **Input corruptions:** low resolution, masking, corrupted frames, dropped views, noise and motion blur.
+  For dropped views, the GT is cut down to the kept frames.
+
+The datasets are already generated and shared at `$TEAM/augment_data` (729 clips, 16 GB). Most people only
+need the **Evaluate** section.
+
+## Layout
+
+```
+env.sh                      paths for every script (override via env.local.sh, see env.local.sh.example)
+augment/
+  common.py                 scene list (27 scenes), dataset paths, GT depth reader
+  physics_weather.py        fog / snow / rain           -> $AUG_DATA/physics/<cond>_<level>/<ds>/<seq>/
+  corrupt_images.py         6 input corruptions         -> $AUG_DATA/corrupt/<corr>_<level>/<ds>/<seq>/
+                                                           $AUG_DATA/corrupt_gt/drop_<level>/  (GT subsets)
+eval/
+  make_eval_roots.py        one symlink data root per condition -> $OUT/eval_roots/<cond>/
+  run_model.sh              run one model on one condition, then score it
+  eval_models.sh            loop over models x conditions, then summarize
+  normalize_preds.py        check model outputs and convert them to the common format (used for TTT3R)
+  summarize_models.py       -> $OUT/results/models/summary.{md,csv}
+setup/                      env installers (augment CPU env, VGGT4D, Easi3R + TTT3R)
+slurm/                      eval_models.sbatch (GPU), augment.sbatch (CPU, only to regenerate data)
+docs/smoke_vggt4d.md        VGGT4D smoke test (3 scenes, level 3)
+```
+
+## Data
+
+There are 27 scenes: the team's eval subsets from `manan/Easi3R/dust3r/eval_metadata.py`.
+
+- **Sintel (14):** `final` frames with the `camdata_left` poses.
+- **Bonn (5):** MonST3R's `rgb_110` frames.
+- **TUM fr3 (8):** `rgb_all_stride30` frames (the VGGT4D protocol).
+
+Clean images and GT are read from `$TEAM/manan/Easi3R/data`.
+
+### Physics weather (`physics_weather.py`): 27 scenes × 3 × 3 levels = 243 clips
+
+| cond | level 1 / 2 / 3 | model |
+|---|---|---|
+| fog  | visibility 150 / 50 / 18 m | Koschmieder: `I·t + A(1−t)`, `t = exp(−3.912·depth/vis)` |
+| snow | 0.5 / 1.5 / 4 flakes/m³ | world-space particles projected with the GT camera, hidden behind GT depth |
+| rain | 30 / 100 / 300 drops/m³ | same as snow, with streak length from the shutter time |
+
+Snow and rain details:
+- **Streaks:** length comes from the shutter time (Sintel 24 fps; Bonn/TUM 1/60 s), plus camera-motion
+  blending.
+- **Optics:** thin-lens defocus, haze, and colour grading.
+- **Lens effects:** water drops and snowflakes stuck on the lens.
+
+Indoor scenes (Bonn/TUM) use 0.25× visibility, and snow density is scaled with scene depth.
+
+Camera conventions:
+- **Sintel:** `.cam` files give world→camera.
+- **TUM:** the GT pose is the colour camera.
+- **Bonn:** the GT pose is the mocap marker, so `c2w = T_gt @ T_ros @ T_m`. This was checked by reprojection.
+
+Every clip draws its randomness from its own seed, `crc32("<ds>__<seq>|<cond>|<level>")`. No two videos
+share a falling pattern, wind direction or speed, or lens effects.
+
+### Input corruptions (`corrupt_images.py`): 27 scenes × 6 × 3 levels = 486 clips
+
+| corr | level 1 / 2 / 3 | notes |
+|---|---|---|
+| lowres  | ÷2 / ÷4 / ÷8 | downscale with INTER_AREA, upscale back to the original size |
+| mask    | 10 / 25 / 50 % area | 1–4 black boxes, redrawn every frame |
+| corrupt | 10 / 25 / 50 % of frames | frame replaced by noise, black, grey or a frame from another sequence; `meta/` lists which |
+| drop    | 25 / 50 / 75 % removed | random frames, first and last kept; `meta/` lists the kept ones; GT subset in `corrupt_gt/` |
+| noise   | σ 10 / 25 / 50 | Gaussian, new noise every frame |
+| blur    | 1 / 2.5 / 5 % of width | linear motion blur; the angle drifts smoothly over the video |
+
+**How `drop` is scored:** `corrupt_gt/drop_<l>/` is a fake Easi3R repo root. Its GT files and poses list
+only the kept frames, so the unmodified team scripts score exactly those frames.
+
+Both generators are deterministic. Re-running them reproduces the shared data byte for byte.
+
+## Setup
+
+```bash
+git clone https://github.com/Vu-Nguyen19/ROB535-4DRobust-Testing.git && cd ROB535-4DRobust-Testing
+cp env.local.sh.example env.local.sh      # set OUT (your results dir); defaults are in env.sh
+bash setup/setup_augment_env.sh           # CPU env: numpy/cv2/scipy/imageio  -> $AUG_PY
+bash setup/setup_vggt4d_env.sh            # VGGT4D (torch 2.7.1+cu128, for the RTX 6000 Blackwell nodes)
+bash setup/setup_models.sh                # optional: Easi3R + TTT3R (clones TTT3R, downloads the CUT3R ckpt)
+```
+
+| variable | default | meaning |
+|---|---|---|
+| `TEAM` | class shared dir `.../rob535_team36` | clean data, GT, VGGT4D code, team eval scripts |
+| `AUG_DATA` | `$TEAM/augment_data` | augmented datasets (read-only for evaluation) |
+| `OUT` | `$TEAM/$USER/4drobust` | your `eval_roots/` and `results/` |
+| `ENVROOT`, `MODELS_DIR` | `$TEAM/envs_4drobust`, `$TEAM/models_4drobust` | envs and model repos |
+
+Envs and model repos default to the shared dir, so one person can build them and the whole team can use them.
+If they already exist, skip the setup scripts.
+
+## Evaluate
+
+```bash
+source env.sh
+$AUG_PY eval/make_eval_roots.py           # 28 roots: original + 9 weather + 18 corruption (symlinks only, fast)
+
+# smoke test: 1 scene per dataset, level 3 only
+ONLY="alley_2 crowd3 rgbd_dataset_freiburg3_walking_halfsphere" \
+  bash eval/eval_models.sh vggt4d "original fog_3 snow_3 rain_3 lowres_3 mask_3 corrupt_3 drop_3 noise_3 blur_3"
+
+# full run on a GPU node (resumable; chain jobs with --dependency=afterany:<id>)
+mkdir -p logs
+sbatch --export=ALL,MODELS="vggt4d",CONDS="original fog_* snow_* rain_*" slurm/eval_models.sbatch
+```
+
+- **`run_model.sh MODEL COND [DATASET...]`** runs inference into `$OUT/results/models/<MODEL>/<COND>/<ds>/`.
+  It skips sequences that already have `pred_traj.txt`, so re-running resumes. Then it scores with the team's
+  `manan/manan_easi3r/eval` scripts:
+  - **Pose (all datasets):** `rescore_pose.py` gives ATE, RPE_t and RPE_r.
+  - **Depth (Sintel and Bonn):** `video_depth_eval.py` gives AbsRel and δ<1.25, with scale&shift and scale
+    alignment.
+
+  `SCORE_ONLY=1` re-scores existing predictions without running inference.
+- **`summarize_models.py`** writes one table per dataset. Each cell shows the metric and its ratio to the
+  same model on `original`, computed on the same sequences.
+
+**Models:**
+- **`vggt4d`:** the team's `manan/VGGT4D/demo_vggt4d.py`.
+- **`easi3r`:** a copy of the team's patched Easi3R, run with the team's settings (`--use_atten_mask`, plus
+  `--no_crop` for the depth datasets). It's slow: about 30–50 min per dataset per condition.
+- **`ttt3r`:** the CUT3R checkpoint with `--model_update_type ttt3r`, run through the repo's relpose and
+  video_depth launchers.
+
+  **Not tested yet:** its outputs are checked by `normalize_preds.py`, which fails loudly on any mismatch
+  instead of mis-scoring.
+
+**Cluster notes (Great Lakes class account):**
+- 1 GPU at a time, 8 h max per job.
+- `gpu-rtx6000` nodes are Blackwell, so they need cu128 torch.
+- The team's cu118 envs only run on A40 (`spgpu`).
+
+## Status
+
+- **Done:**
+  - All 729 augmented clips are generated and verified (frame counts, sizes, GT subsets).
+  - VGGT4D smoke test (`docs/smoke_vggt4d.md`): corrupted frames, low resolution, masking and blur clearly
+    degrade pose and depth. Weather is a small effect (1.2–1.8× ATE) on a single scene.
+- **Next:**
+  - Full VGGT4D run on all 27 scenes and all levels.
+  - Easi3R and TTT3R runs.
