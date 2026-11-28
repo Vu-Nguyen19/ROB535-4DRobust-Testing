@@ -61,8 +61,10 @@ def main():
                 seqs = sorted(per)
                 row = dict(model=model, dataset=ds, condition=cond, n_seq=len(seqs))
                 for name, _, _ in METRICS:
-                    v = agg(per, seqs, name)
-                    b = agg(base, seqs, name) if base else None
+                    # baseline over the sequences that have THIS metric here (pose and depth can differ mid-run)
+                    have = [s for s in seqs if name in per[s]]
+                    v = agg(per, have, name)
+                    b = agg(base, have, name) if base else None
                     row[name] = v
                     row[name + "_ratio"] = (v / b) if (v is not None and b) else None
                 rows.append(row)
