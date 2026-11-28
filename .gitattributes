@@ -1,0 +1,5 @@
+# Everything here runs on Linux (Great Lakes); CRLF checkouts break bash ("$'\r': command not found").
+*.sh      text eol=lf
+*.sbatch  text eol=lf
+*.py      text eol=lf
+*.example text eol=lf

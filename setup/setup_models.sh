@@ -41,6 +41,7 @@ for t in "${targets[@]}"; do
     [ -d "$M/TTT3R/.git" ] || git clone https://github.com/Inception3D/TTT3R.git "$M/TTT3R"
     make_env "$ENVROOT/ttt3r" "$M/TTT3R/requirements.txt"
     uv pip install --python "$ENVROOT/ttt3r/bin/python" gdown
+    "$ENVROOT/ttt3r/bin/python" "$(dirname "$0")/patch_ttt3r.py" "$M/TTT3R"  # RoPE at pos -1, matplotlib>=3.9
     build_curope "$ENVROOT/ttt3r/bin/python" "$M/TTT3R/src/croco/models/curope"
     [ -s "$M/TTT3R/src/cut3r_512_dpt_4_64.pth" ] || (cd "$M/TTT3R/src" && "$ENVROOT/ttt3r/bin/gdown" --fuzzy \
       "https://drive.google.com/file/d/1Asz-ZB3FfpzZYwunhQvNPZEUA8XUNAYD/view?usp=drive_link" -O cut3r_512_dpt_4_64.pth)

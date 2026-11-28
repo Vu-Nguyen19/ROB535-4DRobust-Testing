@@ -1,6 +1,6 @@
 #!/bin/bash
 # Run one model on one condition and score it with the team's eval scripts (identical for every model).
-#   bash run_model.sh MODEL COND [DATASET ...]        MODEL = vggt4d | easi3r | ttt3r
+#   bash run_model.sh MODEL COND [DATASET ...]        MODEL = vggt4d | easi3r | ttt3r | cut3r
 #   env ONLY="alley_2 crowd3"   restrict to these sequences (default: every scene present in the condition)
 #   env SCORE_ONLY=1            skip inference, re-score what exists
 # Input : $OUT/eval_roots/<COND>/data/...   (python make_eval_roots.py)
@@ -57,32 +57,38 @@ infer_easi3r() {  # Easi3R (DUSt3R backbone, team protocol: --no_crop for depth 
   done
 }
 
-infer_ttt3r() {  # TTT3R (CUT3R checkpoint, --model_update_type ttt3r) via its own eval launchers.
+run_cut3r_family() {  # $1 = state update rule (ttt3r | cut3r), then ds out seqs...
+  # TTT3R's repo runs both: same CUT3R checkpoint, only --model_update_type differs (cut3r = the baseline).
   # The repo's eval code reads data/<...> relative to the repo, so data/ is pointed at this condition's root.
   # Runs are serial, so swapping the symlink is safe.
-  local ds=$1 out=$2; shift 2
-  local repo=$MODELS/TTT3R py=$ENVROOT/ttt3r/bin/python
+  local upd=$1 ds=$2 out=$3; shift 3
+  local repo=$MODELS/TTT3R py=${TTT3R_PY:-$ENVROOT/ttt3r/bin/python}
   ln -sfn "$ROOT/data" "$repo/data"
   (cd "$repo" && "$py" eval/relpose/launch.py --weights src/cut3r_512_dpt_4_64.pth --output_dir "$out" \
-      --eval_dataset "$ds" --size 512 --model_update_type ttt3r --seq_list "$@") 2>&1 | tee -a "$out/run.log"
+      --eval_dataset "$ds" --size 512 --model_update_type "$upd" --seq_list "$@") 2>&1 | tee -a "$out/run.log"
   if [ "$ds" != tum ]; then
     (cd "$repo" && "$py" eval/video_depth/launch.py --weights src/cut3r_512_dpt_4_64.pth --output_dir "$out/_depth" \
-        --eval_dataset "$ds" --size 512 --model_update_type ttt3r --seq_list "$@") 2>&1 | tee -a "$out/run.log"
+        --eval_dataset "$ds" --size 512 --model_update_type "$upd" --seq_list "$@") 2>&1 | tee -a "$out/run.log"
   fi
   # normalise per-frame depth to frame_%04d.npy next to pred_traj.txt (count must equal the input frames)
-  "$AUG_PY" "$WA_DIR/normalize_preds.py" --pred "$out" --depth "$out/_depth" --model ttt3r \
+  "$AUG_PY" "$WA_DIR/normalize_preds.py" --pred "$out" --depth "$out/_depth" --model "$upd" \
     --root "$ROOT" --dataset "$ds" --seqs "$@"
 }
+infer_ttt3r() { run_cut3r_family ttt3r "$@"; }
+infer_cut3r() { run_cut3r_family cut3r "$@"; }
 
 score() {  # ds out
   local ds=$1 out=$2
   (cd "$ROOT" && env -u EASI3R_DATA_ROOT CUDA_VISIBLE_DEVICES="" "$EPY" "$EVAL/rescore_pose.py" \
       --results "$out" --dataset "$ds" --repo .) 2>&1 | tail -n 2
   if [ "$ds" != tum ]; then
-    for align in scale_shift scale; do
-      CUDA_VISIBLE_DEVICES="" "$EPY" "$EVAL/video_depth_eval.py" --pred_root "$out" --dataset "$ds" \
-        --data_root "$ROOT/data" --easi3r_repo "$EASI3R_TEAM" --align $align 2>&1 | tail -n 1
-    done
+    # Both alignments in one process (eval/score_depth.py, same protocol as $EVAL/video_depth_eval.py). Use the GPU
+    # only if the scoring env's cu118 torch supports it (compute capability < 10, i.e. not the Blackwell nodes).
+    local cc hide=1
+    cc=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -n 1 | cut -d. -f1)
+    [[ "$cc" =~ ^[0-9]+$ ]] && [ "$cc" -lt 10 ] && hide=
+    ${hide:+env CUDA_VISIBLE_DEVICES=} "$EPY" "$WA_DIR/score_depth.py" --pred_root "$out" --dataset "$ds" \
+      --data_root "$ROOT/data" --easi3r_repo "$EASI3R_TEAM" --team_eval "$EVAL" 2>&1 | grep -E "seqs\):|^\[" | tail -n 4
   fi
 }
 
@@ -97,8 +103,17 @@ for ds in "${DSETS[@]}"; do
   if [ -z "${SCORE_ONLY:-}" ] && [ ${#todo[@]} -gt 0 ]; then
     echo "== $MODEL $COND/$ds: ${#todo[@]} sequences"
     START=$(date +%s)
+    # Peak GPU memory: sample nvidia-smi every 0.5 s while the model runs (the job's single GPU, whole-device
+    # use, so it includes the CUDA context and PyTorch's cached blocks). Model-agnostic; NA without a GPU.
+    mem_log=$(mktemp)
+    nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits -lms 500 > "$mem_log" 2>/dev/null &
+    smi_pid=$!
     "infer_$MODEL" "$ds" "$out" "${todo[@]}"
-    echo "$(date -Is) $MODEL $COND $ds n=${#todo[@]} wall=$(( $(date +%s) - START ))s" >> "$out/runtime.txt"
+    kill "$smi_pid" 2>/dev/null; wait "$smi_pid" 2>/dev/null
+    peak=$(sort -n "$mem_log" | tail -n 1); rm -f "$mem_log"
+    gpu=$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -n 1 | tr ' ' _)
+    echo "$(date -Is) $MODEL $COND $ds n=${#todo[@]} wall=$(( $(date +%s) - START ))s" \
+      "peak_gpu_mem_MiB=${peak:-NA} gpu=${gpu:-NA}" >> "$out/runtime.txt"
   fi
   ls "$out"/*/pred_traj.txt >/dev/null 2>&1 && { echo "== score $MODEL $COND/$ds"; score "$ds" "$out"; }
 done

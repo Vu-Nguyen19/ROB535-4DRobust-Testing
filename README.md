@@ -114,14 +114,21 @@ ONLY="alley_2 crowd3 rgbd_dataset_freiburg3_walking_halfsphere" \
 # full run on a GPU node (resumable; chain jobs with --dependency=afterany:<id>)
 mkdir -p logs
 sbatch --export=ALL,MODELS="vggt4d",CONDS="original fog_* snow_* rain_*" slurm/eval_models.sbatch
+# or submit several chained 8 h jobs at once (extra args go to sbatch; AFTER=<id> waits for that job to succeed)
+MODELS="ttt3r cut3r" CONDS="*" bash slurm/chain_eval.sh 3 --partition=gpu,spgpu
 ```
+
+Each run appends wall time, peak GPU memory (`nvidia-smi`, whole device, sampled every 0.5 s) and the GPU
+name to `$OUT/results/models/<MODEL>/<COND>/<ds>/runtime.txt`.
 
 - **`run_model.sh MODEL COND [DATASET...]`** runs inference into `$OUT/results/models/<MODEL>/<COND>/<ds>/`.
   It skips sequences that already have `pred_traj.txt`, so re-running resumes. Then it scores with the team's
   `manan/manan_easi3r/eval` scripts:
   - **Pose (all datasets):** `rescore_pose.py` gives ATE, RPE_t and RPE_r.
-  - **Depth (Sintel and Bonn):** `video_depth_eval.py` gives AbsRel and δ<1.25, with scale&shift and scale
-    alignment.
+  - **Depth (Sintel and Bonn):** AbsRel and δ<1.25, with scale&shift and scale alignment. `eval/score_depth.py`
+    runs the team's `video_depth_eval.py` protocol for both alignments in one process, on the GPU when the
+    scoring env supports it (not Blackwell). The scale&shift fit takes about 140 s per Sintel sequence on CPU
+    and about 3 s on a V100, with the same numbers to about 1e-7.
 
   `SCORE_ONLY=1` re-scores existing predictions without running inference.
 - **`summarize_models.py`** writes one table per dataset. Each cell shows the metric and its ratio to the
@@ -133,9 +140,16 @@ sbatch --export=ALL,MODELS="vggt4d",CONDS="original fog_* snow_* rain_*" slurm/e
   `--no_crop` for the depth datasets). It's slow: about 30–50 min per dataset per condition.
 - **`ttt3r`:** the CUT3R checkpoint with `--model_update_type ttt3r`, run through the repo's relpose and
   video_depth launchers.
+- **`cut3r`:** the CUT3R baseline: the same checkpoint and launchers with `--model_update_type cut3r`.
 
-  **Not tested yet:** its outputs are checked by `normalize_preds.py`, which fails loudly on any mismatch
-  instead of mis-scoring.
+  Outputs of both are checked by `normalize_preds.py`, which fails loudly on any mismatch instead of
+  mis-scoring. The TTT3R checkout needs `setup/patch_ttt3r.py` (run by `setup_models.sh`). It fixes two
+  crashes:
+  - **RoPE fallback:** CUT3R's pose token sits at position −1. Without the compiled cuRoPE kernel, TTT3R's
+    PyTorch RoPE fallback crashes on it with a CUDA `srcIndex < srcSelectDimSize` assert.
+  - **matplotlib:** with matplotlib ≥ 3.9, the depth launcher crashes on the removed `cm.get_cmap`.
+
+  `TTT3R_PY` overrides the env's python.
 
 **Cluster notes (Great Lakes class account):**
 - 1 GPU at a time, 8 h max per job.

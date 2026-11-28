@@ -12,4 +12,4 @@
 # Resumable; chain more jobs with --dependency=afterany:<id> until everything is done.
 cd "$SLURM_SUBMIT_DIR"
 nvidia-smi --query-gpu=name,memory.total --format=csv
-timeout --signal=KILL 7h45m bash eval/eval_models.sh "${MODELS:?}" "${CONDS:-*}" ${DATASETS:-}
+timeout --signal=KILL 465m bash eval/eval_models.sh "${MODELS:?}" "${CONDS:-*}" ${DATASETS:-}
