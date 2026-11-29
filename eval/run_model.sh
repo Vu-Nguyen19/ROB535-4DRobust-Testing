@@ -46,7 +46,9 @@ infer_vggt4d() {  # ds out seqs...
 infer_easi3r() {  # Easi3R (DUSt3R backbone, team protocol: --no_crop for depth datasets, crop for TUM pose)
   local ds=$1 out=$2; shift 2
   local extra=""; [ "$ds" != tum ] && extra="--no_crop"
-  (cd "$MODELS/Easi3R" && EASI3R_DATA_ROOT=$ROOT/data OPENBLAS_NUM_THREADS=1 \
+  module load cuda/12.8.1 >/dev/null 2>&1 || true   # libcudart for the cu128 curope build
+  # torch >= 2.6 loads checkpoints with weights_only=True, which rejects the official DUSt3R checkpoint
+  (cd "$MODELS/Easi3R" && EASI3R_DATA_ROOT=$ROOT/data OPENBLAS_NUM_THREADS=1 TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1 \
     "$ENVROOT/easi3r_cu128/bin/torchrun" --nproc_per_node=1 --master_port=$((29500 + RANDOM % 500)) launch.py \
       --mode=eval_pose --use_atten_mask --pretrained=checkpoints/DUSt3R_ViTLarge_BaseDecoder_512_dpt.pth \
       --eval_dataset="$ds" --output_dir="$out" --seq_list "$@" $extra) 2>&1 | tee -a "$out/run.log"

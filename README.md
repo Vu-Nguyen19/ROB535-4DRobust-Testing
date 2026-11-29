@@ -20,6 +20,7 @@ augment/
   physics_weather.py        fog / snow / rain           -> $AUG_DATA/physics/<cond>_<level>/<ds>/<seq>/
   corrupt_images.py         6 input corruptions         -> $AUG_DATA/corrupt/<corr>_<level>/<ds>/<seq>/
                                                            $AUG_DATA/corrupt_gt/drop_<level>/  (GT subsets)
+  corrupt_davis.py          the same 6 corruptions on DAVIS-2016 -> $AUG_DATA/corrupt_davis/<corr>_<level>/
 eval/
   make_eval_roots.py        one symlink data root per condition -> $OUT/eval_roots/<cond>/
   run_model.sh              run one model on one condition, then score it
@@ -27,7 +28,8 @@ eval/
   normalize_preds.py        check model outputs and convert them to the common format (used for TTT3R)
   summarize_models.py       -> $OUT/results/models/summary.{md,csv}
 setup/                      env installers (augment CPU env, VGGT4D, Easi3R + TTT3R)
-slurm/                      eval_models.sbatch (GPU), augment.sbatch (CPU, only to regenerate data)
+slurm/                      eval_models.sbatch (GPU), augment.sbatch (CPU, only to regenerate data),
+                            easi3r_worker.sbatch (many GPU jobs share one Easi3R work queue)
 docs/smoke_vggt4d.md        VGGT4D smoke test (3 scenes, level 3)
 ```
 
@@ -81,6 +83,25 @@ only the kept frames, so the unmodified team scripts score exactly those frames.
 
 Both generators are deterministic. Re-running them reproduces the shared data byte for byte.
 
+### DAVIS input corruptions (`corrupt_davis.py`): 20 scenes × 6 × 3 levels = 360 clips
+
+For the motion-segmentation eval (dynamic masks of Easi3R and VGGT4D on DAVIS-2016 val, 20 sequences).
+
+- It reuses the functions, levels and seed scheme from `corrupt_images.py` unchanged, with seed
+  `crc32("davis__<seq>|<corr>|<level>")`. The "frame from another sequence" pool is the other DAVIS-2016
+  sequences.
+- There's no weather, because DAVIS has no GT depth or camera.
+- Each condition is a self-contained data root, `corrupt_davis/<corr>_<l>/davis/DAVIS/`. It holds:
+  - `JPEGImages/480p/<seq>/<stem>.png`: corrupted frames, saved losslessly.
+  - `Annotations/480p/<seq>/`: GT masks. For `drop`, only the kept frames. The team's `davis_mask_eval.py`
+    pairs predictions and GT by order, so it scores exactly the kept frames.
+  - `masked_images/480p/<seq>/<stem>.png`: links to the clean files. Easi3R looks these up by the frame's
+    own file name.
+- Use the root as `EASI3R_DATA_ROOT`, or its `JPEGImages/480p` as the VGGT4D input. The clean DAVIS-2016 rows
+  are the baseline.
+- With `mask` at higher levels, the black boxes can cover the moving object. Keep that in mind when you read
+  the J/F drops.
+
 ## Setup
 
 ```bash
@@ -131,6 +152,22 @@ sbatch --export=ALL,MODELS="vggt4d",CONDS="original fog_* snow_* rain_*" slurm/e
 - **`vggt4d`:** the team's `manan/VGGT4D/demo_vggt4d.py`.
 - **`easi3r`:** a copy of the team's patched Easi3R, run with the team's settings (`--use_atten_mask`, plus
   `--no_crop` for the depth datasets). It's slow: about 30–50 min per dataset per condition.
+
+  The cu128 env runs on A40, L40S and Blackwell. It was checked against the team's cu121 env: same TUM ATE on
+  `walking_xyz` (0.051 vs 0.050). `setup_models.sh easi3r` handles what a fresh torch 2.7 install breaks:
+  - It builds curope with a uv-managed Python. Great Lakes' system 3.11 has no `Python.h`.
+  - It patches curope for torch ≥2.6 (`tokens.type()` → `tokens.scalar_type()`).
+  - It pins the other packages to `setup/easi3r_cu128_lock.txt`. Unpinned matplotlib ≥3.11 and new evo
+    break Easi3R. It also installs sam2 and viser, which `launch.py` imports.
+  - It patches DUSt3R's `fast_pnp`. OpenCV ≥4.9 SQPnP asserts on degenerate points from corrupted frames,
+    which used to abort the whole sequence. A failed attempt now falls back like any other PnP failure.
+
+  `run_model.sh` sets `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1`, because torch ≥2.6 refuses to load the DUSt3R
+  checkpoint otherwise.
+
+  Bonn (110 frames, `--no_crop`) runs out of memory on 48 GB GPUs, so run it on `gpu-rtx6000` (96 GB).
+  `slurm/easi3r_worker.sbatch` lets several jobs share the 28 × 3 Easi3R units, across accounts and
+  partitions. Workers on 96 GB GPUs take Bonn first. The lock and done markers live in `$OUT/locks/`.
 - **`ttt3r`:** the CUT3R checkpoint with `--model_update_type ttt3r`, run through the repo's relpose and
   video_depth launchers.
 
@@ -148,6 +185,7 @@ sbatch --export=ALL,MODELS="vggt4d",CONDS="original fog_* snow_* rain_*" slurm/e
   - All 729 augmented clips are generated and verified (frame counts, sizes, GT subsets).
   - VGGT4D smoke test (`docs/smoke_vggt4d.md`): corrupted frames, low resolution, masking and blur clearly
     degrade pose and depth. Weather is a small effect (1.2–1.8× ATE) on a single scene.
+  - DAVIS-2016 corruption set (360 clips) is generated at `$AUG_DATA/corrupt_davis`.
 - **Next:**
   - Full VGGT4D run on all 27 scenes and all levels.
   - Easi3R and TTT3R runs.
