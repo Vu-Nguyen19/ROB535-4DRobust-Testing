@@ -150,6 +150,11 @@ sbatch --export=ALL,MODELS="vggt4d",CONDS="original fog_* snow_* rain_*" slurm/e
 
 **Models:**
 - **`vggt4d`:** the team's `manan/VGGT4D/demo_vggt4d.py`.
+
+  `setup/patch_vggt4d.py` (run by `setup_vggt4d_env.sh`) fixes a crash on corrupted input. A black or noise
+  frame can have fewer dynamic points than the 30 k-means clusters in `refine_dyn_mask.py`, which aborts the
+  whole run. Such a frame now gets an empty dynamic mask. Other frames are unchanged. The shared copy is already
+  patched.
 - **`easi3r`:** a copy of the team's patched Easi3R, run with the team's settings (`--use_atten_mask`, plus
   `--no_crop` for the depth datasets). It's slow: about 30–50 min per dataset per condition.
 

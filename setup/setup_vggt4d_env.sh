@@ -12,4 +12,6 @@ uv pip install -r "$TEAM/manan/VGGT4D/requirements.txt" "open3d==0.18.0" -c "$(d
 import numpy as np, open3d as o3d, torch
 o3d.utility.Vector3dVector(np.random.rand(100,3).astype(np.float32))
 x=torch.randn(256,256,device='cuda'); print('torch', torch.__version__, 'numpy', np.__version__, torch.cuda.get_device_name(), (x@x).sum().item())"
+# corrupted (black/noise) frames crash VGGT4D's mask refinement; idempotent fix, see patch_vggt4d.py
+"$VGGT4D_ENV/bin/python" "$(dirname "$0")/patch_vggt4d.py" "$TEAM/manan/VGGT4D"
 echo VGGT4D_ENV_DONE
