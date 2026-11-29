@@ -98,7 +98,11 @@ for ds in "${DSETS[@]}"; do
   todo=()
   for s in $(seqs_in_root "$ds"); do
     if [ -n "${ONLY:-}" ] && [[ " $ONLY " != *" $s "* ]]; then continue; fi
-    [ -s "$out/$s/pred_traj.txt" ] || todo+=("$s")
+    # done = pose saved, plus depth for Sintel/Bonn. TTT3R/CUT3R write all poses before any depth, so a job
+    # killed in between would otherwise leave sequences that resume skips and that never get depth.
+    if [ ! -s "$out/$s/pred_traj.txt" ] || { [ "$ds" != tum ] && [ ! -s "$out/$s/frame_0000.npy" ]; }; then
+      todo+=("$s")
+    fi
   done
   if [ -z "${SCORE_ONLY:-}" ] && [ ${#todo[@]} -gt 0 ]; then
     echo "== $MODEL $COND/$ds: ${#todo[@]} sequences"
