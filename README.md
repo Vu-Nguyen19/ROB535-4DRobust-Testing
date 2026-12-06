@@ -114,7 +114,49 @@ ONLY="alley_2 crowd3 rgbd_dataset_freiburg3_walking_halfsphere" \
 # full run on a GPU node (resumable; chain jobs with --dependency=afterany:<id>)
 mkdir -p logs
 sbatch --export=ALL,MODELS="vggt4d",CONDS="original fog_* snow_* rain_*" slurm/eval_models.sbatch
+
+# run VGGT4D on all requested data/ and augment_data/corrupt* trees
+TASK_COUNT=$("$VGGT4D_ENV/bin/python" eval/run_vggt4d_tree.py --count)
+sbatch --array="0-$((TASK_COUNT - 1))%1" slurm/run_vggt4d_tree.sbatch
 ```
+
+- The tree run covers all sequences in `data/{bonn,long_bonn_s1,long_tum_s1,sintel,tum}`,
+  all 18 levels under `augment_data/corrupt`, and all 18 DAVIS conditions under
+  `augment_data/corrupt_davis`. It uses the prepared `rgb_500`, `rgb_1000`, and `rgb_90`
+  folders for the corresponding sampled/long datasets. Results go to
+  `$OUT/vggt4d_runs/` (configured as `ylhunter/Results/vggt4d_runs/`) and completed
+  sequences are skipped on resubmission.   Inputs longer than 50 frames are inferred in
+  balanced segments of at most 50 frames to avoid GPU/host OOM and very short tail segments;
+  segment predictions are stored separately
+  under each sequence's `chunks/` directory, with per-segment pose trajectories. It uses
+  a private headless `evo` config under `$OUT/.runtime_home/`. The array is capped at one
+  concurrent GPU job.
+
+- The separate `run_vggt4d_pilot_tree.sbatch` rerun uses the optimized
+  `ylhunter/VGGT4D` copy, 518 resolution, disabled point-head/world-point/image-cache
+  outputs, and windows of at most 275 frames with 25-frame overlaps. It writes to
+  `$OUT/vggt4d_pilot_reruns/overlap275_25_518/`, leaving the original tree results intact.
+  Each chunk manifest records source filenames and overlap ranges so adjacent pose
+  predictions can be aligned later. Select the MainShortSequences subset first with
+  `PILOT_PHASE=MainShortSequences`; `PILOT_PHASE=remaining` selects the other sequences longer
+  than 50 frames. After the shared-scene array completes, submit
+  `sbatch --dependency=afterok:<array-id> slurm/evaluate_vggt4d_pilot.sbatch` to
+  stitch the shared sequences and write pose/depth summaries under
+  `$OUT/vggt4d_pilot_reruns/overlap275_25_518/evaluation/`.
+
+- **VGGT baseline comparison:** `run_vggt_baseline_tree.sbatch` uses the standard
+  `ylhunter/VGGT4D/vggt` model implementation with the pinned public
+  `facebook/VGGT-1B` checkpoint (not the VGGT4D model/checkpoint). It uses 518 resolution and matching
+  windows of at most 275 frames with 25-frame overlaps, initially on the same
+  MainShortSequences subset and corruption conditions. The Hugging Face model cache,
+  predictions, and scores are stored under `$OUT/vggt_baseline/`. The first task
+  serves as a GPU/memory pilot; once it succeeds, the remaining MainShortSequences tasks run.
+  Slurm logs record host RSS/HWM and PyTorch GPU allocated/reserved memory, with
+  peak GPU values reported per inference window at loading, inference, output
+  conversion, and cleanup stages.
+  `evaluate_vggt_baseline.sbatch` stitches the outputs, scores with the team's
+  pose/depth scripts, and compares against the VGGT4D pilot metrics in
+  `evaluation/comparison.{md,csv}`.
 
 - **`run_model.sh MODEL COND [DATASET...]`** runs inference into `$OUT/results/models/<MODEL>/<COND>/<ds>/`.
   It skips sequences that already have `pred_traj.txt`, so re-running resumes. Then it scores with the team's
