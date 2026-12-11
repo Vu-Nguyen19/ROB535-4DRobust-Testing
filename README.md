@@ -103,6 +103,53 @@ If they already exist, skip the setup scripts.
 
 ## Evaluate
 
+### Matched VGGT4D and VGGT Slurm runs
+
+From the repository root, submit each complete paired inference run with one call:
+
+```bash
+bash eval/submit_paired_models.sh vggt4d
+bash eval/submit_paired_models.sh vggt
+```
+
+Each command validates and freezes the same deterministic plan of 756 scene tasks:
+the 14 Sintel, 5 Bonn and 8 TUM comparison scenes, each clean plus 18 image
+corruptions and 9 fog/rain/snow conditions. Clean Bonn uses `rgb_110`, clean TUM
+uses `rgb_all_stride30`, and clean Sintel uses its `final` frames. Inputs come from
+`../4drobust/eval_roots/<condition>/data`, the existing symlink trees;
+set `PAIRED_EVAL_ROOTS` to use another compatible set of evaluation roots. The scene
+list comes from `noise_1`, which has the 27 comparison scenes; this avoids including
+the additional unpaired clean Sintel scenes. Non-drop
+conditions must have exactly the clean filenames; dropped frames must be a nonempty
+subset. No sequence is excluded for being short. Long sequences use windows up to
+275 frames with 25-frame overlap, at resolution 518. Dropped sequences have different
+inference context even when scored on matched frames. This does not include unrelated
+DAVIS, long-sequence datasets, or low-light inputs.
+
+Each call submits a single array capped at one concurrent GPU, requesting one RTX
+6000, 90 GB host memory and up to 8 hours per scene. It requires the existing
+`VGGT4D_ENV` with CUDA support and, for standard VGGT, the pinned checkpoint already
+cached under `$OUT/vggt_baseline/hf_home`. It writes predictions, logs and the
+checksummed input plan under `$OUT/paired_models/{vggt4d,vggt}/overlap275_25_518/`.
+The launcher defaults `TEAM` to `../..` and `OUT` to `../Results` relative to the
+repository root; exported overrides still take precedence. It uses `../VGGT4D` for
+the model code and `$TEAM/envs_4drobust/vggt4d` for the environment unless
+`VGGT4D_ENV` is set. These sibling directories must exist on the shared filesystem.
+These commands perform inference only; they do not score or create summaries.
+
+Resubmitting skips only verified complete outputs and refuses to overwrite incomplete
+or incompatible results. Changed input directory targets or frame names since
+submission cause the affected task to fail. Interrupted work may leave a temporary directory under `.staging`; inspect it
+before removing it manually. Make sure the shared fileset has sufficient free file
+quota before submitting: both full runs create many per-frame files.
+
+To check input coverage and frame matching without creating results or submitting jobs:
+
+```bash
+source env.sh
+"$VGGT4D_ENV/bin/python" -B eval/run_paired_models.py vggt4d --validate
+```
+
 ```bash
 source env.sh
 $AUG_PY eval/make_eval_roots.py           # 28 roots: original + 9 weather + 18 corruption (symlinks only, fast)
